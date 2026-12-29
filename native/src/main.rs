@@ -145,6 +145,7 @@ struct OverlayApp {
     lyric_index: usize,
     lyric_from: usize,
     lyric_transition: Instant,
+    mouse_passthrough: bool,
 }
 
 fn main() {
@@ -204,6 +205,7 @@ fn main() {
                 lyric_index: 0,
                 lyric_from: 0,
                 lyric_transition: Instant::now(),
+                mouse_passthrough: false,
             }))
         }),
     );
@@ -224,11 +226,12 @@ impl eframe::App for OverlayApp {
         if playing || self.lyric_transition.elapsed() < Duration::from_millis(360) {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(Duration::from_millis(80));
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         self.poll_if_needed();
         self.finish_settings_restore(ctx);
         self.persist_bounds(ctx);
+        self.update_mouse_passthrough(ctx);
 
         if let Some(url) = self.shared.lock().ok().and_then(|mut s| s.login_url.take()) {
             let _ = open_browser(&url);
@@ -275,13 +278,52 @@ impl OverlayApp {
         }
     }
 
+    fn update_mouse_passthrough(&mut self, ctx: &egui::Context) {
+        let over_window = cursor_over_window(ctx);
+        let over_controls = over_window && self.cursor_over_controls(ctx);
+        let holding = left_mouse_down() && !self.mouse_passthrough;
+        let passthrough = over_window && !over_controls && !holding;
+        if passthrough != self.mouse_passthrough {
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
+            self.mouse_passthrough = passthrough;
+        }
+    }
+
+    fn cursor_over_controls(&self, ctx: &egui::Context) -> bool {
+        if self.settings_open {
+            return true;
+        }
+        let lyrics_ready = self.shared.lock().ok().map(|state| {
+            state.playback.authenticated
+                || state.tokens.as_ref().map(|tokens| !tokens.refresh_token.is_empty()).unwrap_or(false)
+        }).unwrap_or(false);
+        if !lyrics_ready {
+            return true;
+        }
+        let Some(local) = cursor_local_pos(ctx) else {
+            return false;
+        };
+        let size = ctx
+            .input(|i| i.viewport().inner_rect.or(i.viewport().outer_rect))
+            .map(|rect| rect.size())
+            .unwrap_or(Vec2::ZERO);
+        let chrome_bottom = 60.0;
+        let edge = 8.0;
+        local.y <= chrome_bottom
+            || local.x <= edge
+            || local.y <= edge
+            || local.x >= size.x - edge
+            || local.y >= size.y - edge
+            || (local.x >= size.x - 22.0 && local.y >= size.y - 22.0)
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let opacity = if self.settings_open {
             1.0
         } else {
             self.config.opacity.clamp(0.0, 1.0)
         };
-        let pointer_over = ctx.input(|i| i.pointer.hover_pos().is_some());
+        let pointer_over = cursor_over_window(ctx);
         let fill = Color32::from_rgba_unmultiplied(248, 248, 250, (255.0 * opacity) as u8);
         let stroke = Color32::from_rgba_unmultiplied(255, 255, 255, (220.0 * opacity.max(0.15)) as u8);
         let frame = egui::Frame::NONE
@@ -520,18 +562,14 @@ impl OverlayApp {
             ui.colored_label(Color32::from_rgb(143, 29, 22), error);
         }
         let Some(track) = playback.track.as_ref() else {
-            ui.centered_and_justified(|ui| {
-                let size = fit_lyric_font(ui, &["Lyrics will appear here."], 1, self.config.text_bold);
-                paint_lyric_label(ui, "Lyrics will appear here.", size, self.text_color(), self.config.text_bold, true);
-            });
+            let size = fit_lyric_font(ui, &["Lyrics will appear here."], 1, self.config.text_bold);
+            paint_lyric_label(ui, "Lyrics will appear here.", size, self.text_color(), self.config.text_bold, true);
             return;
         };
         let _ = track;
         if lyrics.instrumental {
-            ui.centered_and_justified(|ui| {
-                let size = fit_lyric_font(ui, &["This track is instrumental."], 1, self.config.text_bold);
-                paint_lyric_label(ui, "This track is instrumental.", size, self.text_color(), self.config.text_bold, true);
-            });
+            let size = fit_lyric_font(ui, &["This track is instrumental."], 1, self.config.text_bold);
+            paint_lyric_label(ui, "This track is instrumental.", size, self.text_color(), self.config.text_bold, true);
             return;
         }
 
@@ -570,18 +608,15 @@ impl OverlayApp {
             let all_lines: Vec<&str> = lyrics.plain.lines().filter(|line| !line.is_empty()).collect();
             let visible: Vec<&str> = all_lines.iter().copied().take(line_count).collect();
             let size = fit_lyric_font(ui, &all_lines, line_count, self.config.text_bold);
-            center_lyric_block(ui, visible.len(), size);
             ui.spacing_mut().item_spacing.y = (size * 0.28).max(4.0);
             for line in visible {
-                paint_lyric_label(ui, line, size, self.text_color(), self.config.text_bold, false);
+                paint_lyric_label(ui, line, size, self.text_color(), self.config.text_bold, true);
             }
             return;
         }
 
-        ui.centered_and_justified(|ui| {
-            let size = fit_lyric_font(ui, &["No lyrics found for this track."], 1, self.config.text_bold);
-            paint_lyric_label(ui, "No lyrics found for this track.", size, self.text_color(), self.config.text_bold, true);
-        });
+        let size = fit_lyric_font(ui, &["No lyrics found for this track."], 1, self.config.text_bold);
+        paint_lyric_label(ui, "No lyrics found for this track.", size, self.text_color(), self.config.text_bold, true);
     }
 
     fn text_color(&self) -> Color32 {
@@ -626,9 +661,8 @@ impl OverlayApp {
         let fade = if jump > 1 && motion < 1.0 { motion } else { 1.0 };
         let line_height = size * 1.28;
         let visible = end.saturating_sub(start).max(1);
-        let block = visible as f32 * line_height;
         let area = egui::Rect::from_min_size(ui.cursor().min, ui.available_size());
-        let origin = area.min + Vec2::new(0.0, ((area.height() - block) * 0.5).max(0.0));
+        let origin = area.min;
         let paint_start = if sliding { start.saturating_sub(1) } else { start };
         let paint_end = if sliding { (end + 1).min(lyrics.lines.len()) } else { end };
         let base = self.text_color();
@@ -668,7 +702,12 @@ impl OverlayApp {
                 ((alpha as f32) * fade) as u8,
             );
             let line_size = if active { size } else { (size * 0.86).max(12.0) };
-            let pos = egui::pos2(origin.x, y);
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                lyric_font(line_size, self.config.text_bold),
+                color,
+            );
+            let pos = egui::pos2(area.center().x - galley.size().x * 0.5, y);
             let outline_pad = LYRIC_OUTLINE_PX + 1.0;
             let line_clip = clip.intersect(egui::Rect::from_min_max(
                 egui::pos2(clip.left(), y - outline_pad),
@@ -677,11 +716,6 @@ impl OverlayApp {
             if active {
                 paint_progress_line(ui, pos, text, line_size, color, fill, line_clip, self.config.text_bold);
             } else {
-                let galley = ui.painter().layout_no_wrap(
-                    text.to_owned(),
-                    lyric_font(line_size, self.config.text_bold),
-                    color,
-                );
                 paint_outlined_galley(ui, pos, galley, color, line_clip);
             }
         }
@@ -1335,18 +1369,11 @@ fn paint_lyric_label(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, b
     let galley = ui.painter().layout_no_wrap(text.to_owned(), lyric_font(size, bold), color);
     let pad = LYRIC_OUTLINE_PX + 1.0;
     let desired = galley.size() + Vec2::splat(pad * 2.0);
-    let (rect, _) = ui.allocate_exact_size(
-        if centered {
-            ui.available_size().max(desired)
-        } else {
-            Vec2::new(ui.available_width(), desired.y)
-        },
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), desired.y), Sense::hover());
     let pos = if centered {
-        rect.center() - galley.size() * 0.5
+        egui::pos2(rect.center().x - galley.size().x * 0.5, rect.top() + pad)
     } else {
-        egui::pos2(rect.left() + pad, rect.center().y - galley.size().y * 0.5)
+        egui::pos2(rect.left() + pad, rect.top() + pad)
     };
     paint_outlined_galley(ui, pos, galley, color, rect.expand(pad));
 }
@@ -1412,14 +1439,6 @@ fn fit_lyric_font(ui: &egui::Ui, lines: &[&str], line_count: usize, bold: bool) 
     size
 }
 
-fn center_lyric_block(ui: &mut egui::Ui, visible_lines: usize, size: f32) {
-    let block = visible_lines.max(1) as f32 * size * 1.28;
-    let extra = ((ui.available_height() - block) * 0.5).max(0.0);
-    if extra > 1.0 {
-        ui.add_space(extra);
-    }
-}
-
 fn current_progress(playback: &Playback) -> u64 {
     if playback.playing {
         playback.progress_ms + playback.fetched_at.elapsed().as_millis() as u64
@@ -1462,6 +1481,57 @@ fn redirect(location: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 fn html(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_string(format!("<html><body style='font-family:Segoe UI;padding:24px'>{body}</body></html>"))
         .with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap())
+}
+
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    fn GetCursorPos(point: *mut WinPoint) -> i32;
+    fn ScreenToClient(hwnd: isize, point: *mut WinPoint) -> i32;
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+}
+
+fn overlay_hwnd() -> Option<isize> {
+    let title: Vec<u16> = "Spotify Overlay".encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if hwnd == 0 {
+        None
+    } else {
+        Some(hwnd)
+    }
+}
+
+fn cursor_local_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let hwnd = overlay_hwnd()?;
+    let mut point = WinPoint { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut point) == 0 {
+            return None;
+        }
+        ScreenToClient(hwnd, &mut point);
+    }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    Some(egui::pos2(point.x as f32 / ppp, point.y as f32 / ppp))
+}
+
+fn cursor_over_window(ctx: &egui::Context) -> bool {
+    let Some(local) = cursor_local_pos(ctx) else {
+        return false;
+    };
+    let Some(rect) = ctx.input(|i| i.viewport().inner_rect.or(i.viewport().outer_rect)) else {
+        return false;
+    };
+    local.x >= 0.0 && local.y >= 0.0 && local.x <= rect.width() && local.y <= rect.height()
+}
+
+fn left_mouse_down() -> bool {
+    unsafe { GetAsyncKeyState(0x01) as u16 & 0x8000 != 0 }
 }
 
 fn open_browser(url: &str) -> std::io::Result<()> {
