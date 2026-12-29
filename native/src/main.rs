@@ -281,6 +281,7 @@ impl OverlayApp {
         } else {
             self.config.opacity.clamp(0.0, 1.0)
         };
+        let pointer_over = ctx.input(|i| i.pointer.hover_pos().is_some());
         let fill = Color32::from_rgba_unmultiplied(248, 248, 250, (255.0 * opacity) as u8);
         let stroke = Color32::from_rgba_unmultiplied(255, 255, 255, (220.0 * opacity.max(0.15)) as u8);
         let frame = egui::Frame::NONE
@@ -315,7 +316,26 @@ impl OverlayApp {
             }
         });
 
+        if pointer_over {
+            self.draw_hover_border(ui);
+        }
         self.draw_resize_edges(ui, ctx);
+    }
+
+    fn draw_hover_border(&self, ui: &egui::Ui) {
+        let rect = ui.max_rect();
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            22.0,
+            egui::Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(18, 18, 22, 220)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().rect_stroke(
+            rect.shrink(3.2),
+            20.0,
+            egui::Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 235)),
+            egui::StrokeKind::Inside,
+        );
     }
 
     fn draw_chrome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
