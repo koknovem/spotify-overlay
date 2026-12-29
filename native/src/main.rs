@@ -334,7 +334,7 @@ impl OverlayApp {
 
         frame.show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            self.draw_chrome(ui, ctx);
+            self.draw_chrome(ui, ctx, pointer_over || self.settings_open);
             let snapshot = self.shared.lock().ok().map(|s| {
                 (
                     s.playback.clone(),
@@ -375,10 +375,14 @@ impl OverlayApp {
         );
     }
 
-    fn draw_chrome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn draw_chrome(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, visible: bool) {
         let bar_height = 34.0;
         let bar = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), bar_height));
         ui.allocate_rect(bar, Sense::hover());
+        if !visible {
+            ui.add_space(10.0);
+            return;
+        }
         ui.painter().rect(
             bar,
             16.0,
