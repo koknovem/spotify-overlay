@@ -23,6 +23,9 @@ use url::Url;
 const SCOPES: &str = "user-read-currently-playing user-read-playback-state";
 const PORT: u16 = 8787;
 const REDIRECT_URI: &str = "http://127.0.0.1:8787/redirect";
+const SETTINGS_MIN_WIDTH: f32 = 420.0;
+const SETTINGS_MIN_HEIGHT: f32 = 280.0;
+const LYRIC_OUTLINE_PX: f32 = 1.25;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Tokens {
@@ -120,10 +123,21 @@ struct Shared {
     login_url: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct WindowBounds {
+    width: f32,
+    height: f32,
+    x: Option<f32>,
+    y: Option<f32>,
+}
+
 struct OverlayApp {
     shared: Arc<Mutex<Shared>>,
     config: Config,
     settings_open: bool,
+    settings_saved_bounds: Option<WindowBounds>,
+    settings_enlarged: bool,
+    restoring_settings_bounds: bool,
     data_dir: PathBuf,
     last_poll: Instant,
     started_at: Instant,
@@ -180,6 +194,9 @@ fn main() {
                 shared: app_shared,
                 config,
                 settings_open: false,
+                settings_saved_bounds: None,
+                settings_enlarged: false,
+                restoring_settings_bounds: false,
                 data_dir: app_dir,
                 last_poll: Instant::now() - Duration::from_secs(2),
                 started_at: Instant::now(),
@@ -210,6 +227,7 @@ impl eframe::App for OverlayApp {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         self.poll_if_needed();
+        self.finish_settings_restore(ctx);
         self.persist_bounds(ctx);
 
         if let Some(url) = self.shared.lock().ok().and_then(|mut s| s.login_url.take()) {
@@ -237,6 +255,9 @@ impl OverlayApp {
 
     fn persist_bounds(&mut self, ctx: &egui::Context) {
         if self.started_at.elapsed() < Duration::from_millis(800) {
+            return;
+        }
+        if self.settings_open || self.settings_enlarged || self.restoring_settings_bounds {
             return;
         }
         if let Some(rect) = ctx.input(|i| i.viewport().inner_rect.or(i.viewport().outer_rect)) {
@@ -286,7 +307,7 @@ impl OverlayApp {
                 ui.colored_label(Color32::from_rgb(143, 29, 22), message);
             }
             if self.settings_open {
-                self.draw_settings(ui);
+                self.draw_settings(ui, ctx);
             } else if playback.authenticated || session_saved {
                 self.draw_lyrics(ui, &playback, &lyrics);
             } else {
@@ -308,7 +329,7 @@ impl OverlayApp {
             egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 150)),
             egui::StrokeKind::Inside,
         );
-        let button_width = 168.0;
+        let button_width = 128.0;
         let drag_rect = egui::Rect::from_min_max(bar.left_top(), egui::pos2(bar.right() - button_width, bar.bottom()));
         let drag = ui.interact(drag_rect, ui.id().with("titlebar"), Sense::click_and_drag());
         if drag.drag_started() {
@@ -333,11 +354,15 @@ impl OverlayApp {
         )), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if glass_button(ui, "Close").clicked() {
+                if glass_close_button(ui).clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 if glass_button(ui, "Settings").clicked() {
-                    self.settings_open = !self.settings_open;
+                    if self.settings_open {
+                        self.close_settings(ctx);
+                    } else {
+                        self.open_settings(ctx);
+                    }
                 }
             });
         });
@@ -354,7 +379,91 @@ impl OverlayApp {
         }
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) {
+    fn current_window_bounds(&self, ctx: &egui::Context) -> WindowBounds {
+        if let Some(rect) = ctx.input(|i| i.viewport().inner_rect.or(i.viewport().outer_rect)) {
+            WindowBounds {
+                width: rect.width(),
+                height: rect.height(),
+                x: Some(rect.min.x),
+                y: Some(rect.min.y),
+            }
+        } else {
+            WindowBounds {
+                width: self.config.width,
+                height: self.config.height,
+                x: self.config.x,
+                y: self.config.y,
+            }
+        }
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context) {
+        if self.settings_open {
+            return;
+        }
+        let bounds = self.current_window_bounds(ctx);
+        self.settings_saved_bounds = Some(bounds);
+        self.config.width = bounds.width;
+        self.config.height = bounds.height;
+        self.config.x = bounds.x;
+        self.config.y = bounds.y;
+        self.settings_open = true;
+        let target_width = bounds.width.max(SETTINGS_MIN_WIDTH);
+        let target_height = bounds.height.max(SETTINGS_MIN_HEIGHT);
+        if target_width > bounds.width + 1.0 || target_height > bounds.height + 1.0 {
+            self.settings_enlarged = true;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(target_width, target_height)));
+            if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+            }
+        }
+    }
+
+    fn close_settings(&mut self, ctx: &egui::Context) {
+        self.settings_open = false;
+        if self.settings_enlarged {
+            if let Some(bounds) = self.settings_saved_bounds {
+                self.config.width = bounds.width;
+                self.config.height = bounds.height;
+                self.config.x = bounds.x;
+                self.config.y = bounds.y;
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(bounds.width, bounds.height)));
+                if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                }
+                self.restoring_settings_bounds = true;
+            }
+            self.settings_enlarged = false;
+        } else {
+            self.settings_saved_bounds = None;
+        }
+    }
+
+    fn finish_settings_restore(&mut self, ctx: &egui::Context) {
+        if !self.restoring_settings_bounds {
+            return;
+        }
+        let Some(bounds) = self.settings_saved_bounds else {
+            self.restoring_settings_bounds = false;
+            return;
+        };
+        if let Some(rect) = ctx.input(|i| i.viewport().inner_rect.or(i.viewport().outer_rect)) {
+            let size_ok = (rect.width() - bounds.width).abs() <= 2.0 && (rect.height() - bounds.height).abs() <= 2.0;
+            let pos_ok = bounds.x.map(|x| (rect.min.x - x).abs() <= 2.0).unwrap_or(true)
+                && bounds.y.map(|y| (rect.min.y - y).abs() <= 2.0).unwrap_or(true);
+            if size_ok && pos_ok {
+                self.restoring_settings_bounds = false;
+                self.settings_saved_bounds = None;
+                return;
+            }
+        }
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(bounds.width, bounds.height)));
+        if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x, y)));
+        }
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(RichText::new("SETTINGS").size(12.0).color(Color32::from_rgb(72, 72, 78)));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -387,7 +496,7 @@ impl OverlayApp {
         ui.add_space(8.0);
         ui.label("Drag the top bar to move the window. Drag the corner lines to resize.");
         if glass_button(ui, "Done").clicked() {
-            self.settings_open = false;
+            self.close_settings(ctx);
         }
     }
 
@@ -398,7 +507,7 @@ impl OverlayApp {
         let Some(track) = playback.track.as_ref() else {
             ui.centered_and_justified(|ui| {
                 let size = fit_lyric_font(ui, &["Lyrics will appear here."], 1, self.config.text_bold);
-                ui.label(self.lyric_text("Lyrics will appear here.", size));
+                paint_lyric_label(ui, "Lyrics will appear here.", size, self.text_color(), self.config.text_bold, true);
             });
             return;
         };
@@ -406,7 +515,7 @@ impl OverlayApp {
         if lyrics.instrumental {
             ui.centered_and_justified(|ui| {
                 let size = fit_lyric_font(ui, &["This track is instrumental."], 1, self.config.text_bold);
-                ui.label(self.lyric_text("This track is instrumental.", size));
+                paint_lyric_label(ui, "This track is instrumental.", size, self.text_color(), self.config.text_bold, true);
             });
             return;
         }
@@ -447,25 +556,19 @@ impl OverlayApp {
             center_lyric_block(ui, visible.len(), size);
             ui.spacing_mut().item_spacing.y = (size * 0.28).max(4.0);
             for line in visible {
-                ui.label(self.lyric_text(line, size));
+                paint_lyric_label(ui, line, size, self.text_color(), self.config.text_bold, false);
             }
             return;
         }
 
         ui.centered_and_justified(|ui| {
             let size = fit_lyric_font(ui, &["No lyrics found for this track."], 1, self.config.text_bold);
-            ui.label(self.lyric_text("No lyrics found for this track.", size));
+            paint_lyric_label(ui, "No lyrics found for this track.", size, self.text_color(), self.config.text_bold, true);
         });
     }
 
     fn text_color(&self) -> Color32 {
         Color32::from_rgb(self.config.text_color[0], self.config.text_color[1], self.config.text_color[2])
-    }
-
-    fn lyric_text(&self, text: &str, size: f32) -> RichText {
-        RichText::new(text)
-            .font(lyric_font(size, self.config.text_bold))
-            .color(self.text_color())
     }
 
     fn sync_lyric_motion(&mut self, track_id: &str, index: usize) {
@@ -549,9 +652,10 @@ impl OverlayApp {
             );
             let line_size = if active { size } else { (size * 0.86).max(12.0) };
             let pos = egui::pos2(origin.x, y);
+            let outline_pad = LYRIC_OUTLINE_PX + 1.0;
             let line_clip = clip.intersect(egui::Rect::from_min_max(
-                egui::pos2(clip.left(), y),
-                egui::pos2(clip.right(), y + line_height),
+                egui::pos2(clip.left(), y - outline_pad),
+                egui::pos2(clip.right(), y + line_height + outline_pad),
             ));
             if active {
                 paint_progress_line(ui, pos, text, line_size, color, fill, line_clip, self.config.text_bold);
@@ -561,9 +665,7 @@ impl OverlayApp {
                     lyric_font(line_size, self.config.text_bold),
                     color,
                 );
-                ui.painter()
-                    .with_clip_rect(line_clip)
-                    .galley_with_override_text_color(pos, galley, color);
+                paint_outlined_galley(ui, pos, galley, color, line_clip);
             }
         }
 
@@ -1097,6 +1199,42 @@ fn apply_crystal_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+fn glass_close_button(ui: &mut egui::Ui) -> egui::Response {
+    let size = Vec2::splat(24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let fill_alpha = if pressed { 210 } else if hovered { 170 } else { 118 };
+    ui.painter().rect(
+        rect,
+        12.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, fill_alpha),
+        egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 230 } else { 180 })),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().line_segment(
+        [
+            rect.left_top() + Vec2::new(8.0, 1.4),
+            rect.right_top() + Vec2::new(-8.0, 1.4),
+        ],
+        egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
+    );
+    let inset = 7.5;
+    let stroke = egui::Stroke::new(1.6_f32, Color32::from_rgb(40, 40, 44));
+    ui.painter().line_segment(
+        [rect.left_top() + Vec2::splat(inset), rect.right_bottom() - Vec2::splat(inset)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.right() - inset, rect.top() + inset),
+            egui::pos2(rect.left() + inset, rect.bottom() - inset),
+        ],
+        stroke,
+    );
+    response
+}
+
 fn glass_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let font = egui::FontId::proportional(12.0);
     let text_width = ui.fonts(|fonts| {
@@ -1142,6 +1280,60 @@ fn lyric_font(size: f32, bold: bool) -> egui::FontId {
     }
 }
 
+fn lyric_outline_color(color: Color32) -> Color32 {
+    let luma = 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
+    if luma < 148.0 {
+        Color32::from_rgba_unmultiplied(255, 255, 255, color.a().max(180))
+    } else {
+        Color32::from_rgba_unmultiplied(18, 18, 20, color.a().max(180))
+    }
+}
+
+fn paint_outlined_galley(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    clip: egui::Rect,
+) {
+    let outline = lyric_outline_color(color);
+    let painter = ui.painter().with_clip_rect(clip);
+    let offsets = [
+        Vec2::new(-LYRIC_OUTLINE_PX, 0.0),
+        Vec2::new(LYRIC_OUTLINE_PX, 0.0),
+        Vec2::new(0.0, -LYRIC_OUTLINE_PX),
+        Vec2::new(0.0, LYRIC_OUTLINE_PX),
+        Vec2::new(-LYRIC_OUTLINE_PX, -LYRIC_OUTLINE_PX),
+        Vec2::new(LYRIC_OUTLINE_PX, -LYRIC_OUTLINE_PX),
+        Vec2::new(-LYRIC_OUTLINE_PX, LYRIC_OUTLINE_PX),
+        Vec2::new(LYRIC_OUTLINE_PX, LYRIC_OUTLINE_PX),
+    ];
+    for offset in offsets {
+        painter.galley_with_override_text_color(pos + offset, galley.clone(), outline);
+    }
+    painter.galley_with_override_text_color(pos, galley, color);
+}
+
+fn paint_lyric_label(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, bold: bool, centered: bool) {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), lyric_font(size, bold), color);
+    let pad = LYRIC_OUTLINE_PX + 1.0;
+    let desired = galley.size() + Vec2::splat(pad * 2.0);
+    let (rect, _) = ui.allocate_exact_size(
+        if centered {
+            ui.available_size().max(desired)
+        } else {
+            Vec2::new(ui.available_width(), desired.y)
+        },
+        Sense::hover(),
+    );
+    let pos = if centered {
+        rect.center() - galley.size() * 0.5
+    } else {
+        egui::pos2(rect.left() + pad, rect.center().y - galley.size().y * 0.5)
+    };
+    paint_outlined_galley(ui, pos, galley, color, rect.expand(pad));
+}
+
 fn paint_progress_line(
     ui: &egui::Ui,
     pos: egui::Pos2,
@@ -1154,17 +1346,25 @@ fn paint_progress_line(
 ) {
     let font = lyric_font(size, bold);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let line_clip = clip.intersect(egui::Rect::from_min_size(pos, galley.size()));
-    let dim = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), ((color.a() as f32) * 0.38) as u8);
-    ui.painter()
-        .with_clip_rect(line_clip)
-        .galley_with_override_text_color(pos, galley.clone(), dim);
+    let outline_pad = LYRIC_OUTLINE_PX + 1.0;
+    let glyph_rect = egui::Rect::from_min_size(pos, galley.size()).expand(outline_pad);
+    let line_clip = clip.intersect(glyph_rect);
+    paint_outlined_galley(
+        ui,
+        pos,
+        galley.clone(),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), ((color.a() as f32) * 0.38) as u8),
+        line_clip,
+    );
     let width = galley.size().x * fill.clamp(0.0, 1.0);
     if width > 0.5 {
-        let filled = egui::Rect::from_min_size(pos, Vec2::new(width, galley.size().y.max(1.0))).intersect(line_clip);
-        ui.painter()
-            .with_clip_rect(filled)
-            .galley_with_override_text_color(pos, galley, color);
+        let filled = egui::Rect::from_min_size(
+            pos - Vec2::new(outline_pad, outline_pad),
+            Vec2::new(width + outline_pad, galley.size().y.max(1.0) + outline_pad * 2.0),
+        )
+        .intersect(line_clip);
+        let painter = ui.painter().with_clip_rect(filled);
+        painter.galley_with_override_text_color(pos, galley, color);
     }
 }
 
