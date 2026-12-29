@@ -1,6 +1,6 @@
 [package]
 name = "spotify-overlay"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 description = "Native Windows lyrics overlay"
 
