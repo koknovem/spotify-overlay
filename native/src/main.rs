@@ -324,16 +324,11 @@ impl OverlayApp {
 
     fn draw_hover_border(&self, ui: &egui::Ui) {
         let rect = ui.max_rect();
+        let opposite = opposite_color(self.text_color());
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
+            rect.shrink(1.2),
             22.0,
-            egui::Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(18, 18, 22, 220)),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().rect_stroke(
-            rect.shrink(3.2),
-            20.0,
-            egui::Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 235)),
+            egui::Stroke::new(2.6_f32, Color32::from_rgba_unmultiplied(opposite.r(), opposite.g(), opposite.b(), 240)),
             egui::StrokeKind::Inside,
         );
     }
@@ -551,11 +546,12 @@ impl OverlayApp {
             let mut start = index.saturating_sub(before);
             let end = (start + line_count).min(lyrics.lines.len());
             start = end.saturating_sub(line_count);
-            let visible: Vec<&str> = lyrics.lines[start..end]
+            let all_lines: Vec<&str> = lyrics
+                .lines
                 .iter()
                 .map(|line| if line.text.is_empty() { "♪" } else { line.text.as_str() })
                 .collect();
-            let size = fit_lyric_font(ui, &visible, line_count, self.config.text_bold);
+            let size = fit_lyric_font(ui, &all_lines, line_count, self.config.text_bold);
             let fill = if raw_index < 0 {
                 0.0
             } else {
@@ -571,8 +567,9 @@ impl OverlayApp {
         }
 
         if !lyrics.plain.is_empty() {
-            let visible: Vec<&str> = lyrics.plain.lines().filter(|line| !line.is_empty()).take(line_count).collect();
-            let size = fit_lyric_font(ui, &visible, line_count, self.config.text_bold);
+            let all_lines: Vec<&str> = lyrics.plain.lines().filter(|line| !line.is_empty()).collect();
+            let visible: Vec<&str> = all_lines.iter().copied().take(line_count).collect();
+            let size = fit_lyric_font(ui, &all_lines, line_count, self.config.text_bold);
             center_lyric_block(ui, visible.len(), size);
             ui.spacing_mut().item_spacing.y = (size * 0.28).max(4.0);
             for line in visible {
@@ -1300,13 +1297,13 @@ fn lyric_font(size: f32, bold: bool) -> egui::FontId {
     }
 }
 
+fn opposite_color(color: Color32) -> Color32 {
+    Color32::from_rgb(255 - color.r(), 255 - color.g(), 255 - color.b())
+}
+
 fn lyric_outline_color(color: Color32) -> Color32 {
-    let luma = 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
-    if luma < 148.0 {
-        Color32::from_rgba_unmultiplied(255, 255, 255, color.a().max(180))
-    } else {
-        Color32::from_rgba_unmultiplied(18, 18, 20, color.a().max(180))
-    }
+    let opposite = opposite_color(Color32::from_rgb(color.r(), color.g(), color.b()));
+    Color32::from_rgba_unmultiplied(opposite.r(), opposite.g(), opposite.b(), color.a().max(180))
 }
 
 fn paint_outlined_galley(
