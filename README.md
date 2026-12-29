@@ -8,7 +8,7 @@ The Spotify login is stored in `%APPDATA%\spotify-overlay\.tokens.json`. After t
 
 ## Download
 
-Download [Spotify Overlay Setup 1.0.1.exe](https://github.com/koknovem/spotify-overlay/releases/download/v1.0.1/Spotify.Overlay.Setup.1.0.1.exe) from the [latest release](https://github.com/koknovem/spotify-overlay/releases/latest), then run it.
+Download [Spotify Overlay Setup 1.0.2.exe](https://github.com/koknovem/spotify-overlay/releases/download/v1.0.2/Spotify.Overlay.Setup.1.0.2.exe) from the [latest release](https://github.com/koknovem/spotify-overlay/releases/latest), then run it.
 
 ## Build
 
@@ -18,7 +18,7 @@ cargo build --release
 & "$env:LOCALAPPDATA\electron-builder\Cache\nsis\nsis-3.0.4.1\makensis.exe" installer.nsi
 ```
 
-The installer is written to `native/dist/Spotify Overlay Setup 1.0.1.exe`.
+The installer is written to `native/dist/Spotify Overlay Setup 1.0.2.exe`.
 
 If the app is already installed, the installer asks whether to update or remove it. Uninstall from the Start menu, Windows Settings, or `Uninstall.exe` in the install folder.
 
