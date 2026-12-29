@@ -232,6 +232,7 @@ impl eframe::App for OverlayApp {
         self.finish_settings_restore(ctx);
         self.persist_bounds(ctx);
         self.update_mouse_passthrough(ctx);
+        keep_above_taskbar();
 
         if let Some(url) = self.shared.lock().ok().and_then(|mut s| s.login_url.take()) {
             let _ = open_browser(&url);
@@ -1499,7 +1500,21 @@ extern "system" {
     fn GetCursorPos(point: *mut WinPoint) -> i32;
     fn ScreenToClient(hwnd: isize, point: *mut WinPoint) -> i32;
     fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn SetWindowPos(
+        hwnd: isize,
+        insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
+
+const HWND_TOPMOST: isize = -1;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOACTIVATE: u32 = 0x0010;
 
 fn overlay_hwnd() -> Option<isize> {
     let title: Vec<u16> = "Spotify Overlay".encode_utf16().chain(std::iter::once(0)).collect();
@@ -1536,6 +1551,23 @@ fn cursor_over_window(ctx: &egui::Context) -> bool {
 
 fn left_mouse_down() -> bool {
     unsafe { GetAsyncKeyState(0x01) as u16 & 0x8000 != 0 }
+}
+
+fn keep_above_taskbar() {
+    let Some(hwnd) = overlay_hwnd() else {
+        return;
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
 }
 
 fn open_browser(url: &str) -> std::io::Result<()> {
