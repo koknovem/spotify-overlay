@@ -113,12 +113,22 @@ struct Lyrics {
     error: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+struct LyricOption {
+    id: i64,
+    duration: u64,
+    label: String,
+    lyrics: Lyrics,
+}
+
 struct Shared {
     tokens: Option<Tokens>,
     pending: HashMap<String, (String, Instant)>,
     playback: Playback,
     lyrics: Lyrics,
     lyrics_track: Option<String>,
+    lyric_options: Vec<LyricOption>,
+    lyric_choice: usize,
     banner: Option<String>,
     login_url: Option<String>,
 }
@@ -159,6 +169,8 @@ fn main() {
         playback: Playback::default(),
         lyrics: Lyrics::default(),
         lyrics_track: None,
+        lyric_options: Vec::new(),
+        lyric_choice: 0,
         banner: None,
         login_url: None,
     }));
@@ -301,6 +313,9 @@ impl OverlayApp {
         if !lyrics_ready {
             return true;
         }
+        if egui::Popup::is_any_open(ctx) {
+            return true;
+        }
         let Some(local) = cursor_local_pos(ctx) else {
             return false;
         };
@@ -392,7 +407,8 @@ impl OverlayApp {
             egui::StrokeKind::Inside,
         );
         let button_width = 128.0;
-        let drag_rect = egui::Rect::from_min_max(bar.left_top(), egui::pos2(bar.right() - button_width, bar.bottom()));
+        let picker_width = (bar.width() - button_width - 86.0).clamp(120.0, 240.0);
+        let drag_rect = egui::Rect::from_min_max(bar.left_top(), egui::pos2(bar.left() + 72.0, bar.bottom()));
         let drag = ui.interact(drag_rect, ui.id().with("titlebar"), Sense::click_and_drag());
         if drag.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -409,6 +425,30 @@ impl OverlayApp {
             egui::FontId::proportional(12.0),
             Color32::from_rgb(72, 72, 78),
         );
+
+        let picker_rect = egui::Rect::from_min_max(
+            egui::pos2(bar.left() + 76.0, bar.top() + 4.0),
+            egui::pos2(bar.left() + 76.0 + picker_width, bar.bottom() - 4.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(picker_rect), |ui| {
+            self.draw_lyric_picker(ui);
+        });
+
+        let rest_drag = egui::Rect::from_min_max(
+            egui::pos2(picker_rect.right() + 4.0, bar.top()),
+            egui::pos2(bar.right() - button_width, bar.bottom()),
+        );
+        if rest_drag.width() > 8.0 {
+            let rest = ui.interact(rest_drag, ui.id().with("titlebar-rest"), Sense::click_and_drag());
+            if rest.drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            if rest.dragged() {
+                if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(rect.min + rest.drag_delta()));
+                }
+            }
+        }
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
             egui::pos2(bar.right() - button_width, bar.top() + 4.0),
@@ -429,6 +469,42 @@ impl OverlayApp {
             });
         });
         ui.add_space(10.0);
+    }
+
+    fn draw_lyric_picker(&mut self, ui: &mut egui::Ui) {
+        let snapshot = self.shared.lock().ok().map(|state| {
+            (
+                state.lyric_options.clone(),
+                state.lyric_choice,
+            )
+        });
+        let Some((options, choice)) = snapshot else {
+            return;
+        };
+        if options.is_empty() {
+            ui.label(RichText::new("No versions").size(12.0).color(Color32::from_rgb(72, 72, 78)));
+            return;
+        }
+        let selected = choice.min(options.len() - 1);
+        let mut next = selected;
+        egui::ComboBox::from_id_salt("lyric-source")
+            .width(ui.available_width())
+            .selected_text(options[selected].label.clone())
+            .show_ui(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    ui.selectable_value(&mut next, index, &option.label);
+                }
+            });
+        if next != selected {
+            if let Ok(mut state) = self.shared.lock() {
+                if let Some(lyrics) = state.lyric_options.get(next).map(|option| option.lyrics.clone()) {
+                    state.lyric_choice = next;
+                    state.lyrics = lyrics;
+                    state.banner = state.playback.error.clone().or(state.lyrics.error.clone());
+                }
+            }
+            self.lyric_track = None;
+        }
     }
 
     fn draw_gate(&mut self, ui: &mut egui::Ui) {
@@ -768,7 +844,7 @@ impl OverlayApp {
 fn poll_once(shared: &Arc<Mutex<Shared>>, data_dir: &PathBuf) {
     let playback = fetch_playback(shared, data_dir);
     let track_id = playback.track.as_ref().map(|track| track.id.clone());
-    let mut lyrics = None;
+    let mut fetched = None;
     if let Some(track) = playback.track.as_ref() {
         let needs_lyrics = shared
             .lock()
@@ -776,7 +852,7 @@ fn poll_once(shared: &Arc<Mutex<Shared>>, data_dir: &PathBuf) {
             .map(|state| state.lyrics_track.as_deref() != Some(track.id.as_str()))
             .unwrap_or(true);
         if needs_lyrics {
-            lyrics = Some(fetch_lyrics(track));
+            fetched = Some(fetch_lyric_options(track));
         }
     }
     if let Ok(mut state) = shared.lock() {
@@ -784,8 +860,12 @@ fn poll_once(shared: &Arc<Mutex<Shared>>, data_dir: &PathBuf) {
         if track_id.is_none() {
             state.lyrics = Lyrics::default();
             state.lyrics_track = None;
-        } else if let Some(next) = lyrics {
-            state.lyrics = next;
+            state.lyric_options.clear();
+            state.lyric_choice = 0;
+        } else if let Some((options, lyrics)) = fetched {
+            state.lyric_options = options;
+            state.lyric_choice = 0;
+            state.lyrics = lyrics;
             state.lyrics_track = track_id;
         }
         state.banner = state.playback.error.clone().or(state.lyrics.error.clone());
@@ -922,7 +1002,30 @@ fn parse_playback(response: ureq::Response) -> Playback {
     }
 }
 
-fn fetch_lyrics(track: &Track) -> Lyrics {
+fn fetch_lyric_options(track: &Track) -> (Vec<LyricOption>, Lyrics) {
+    let mut options = Vec::new();
+    let mut fetch_error = None;
+    match get_lyrics_record(track) {
+        Ok(Some(record)) => push_lyric_option(&mut options, &record),
+        Ok(None) => {}
+        Err(message) => fetch_error = Some(message),
+    }
+    for record in search_lyric_records(track) {
+        push_lyric_option(&mut options, &record);
+    }
+    rank_lyric_options(&mut options, track);
+    if options.is_empty() {
+        let lyrics = Lyrics {
+            error: fetch_error,
+            ..Lyrics::default()
+        };
+        return (options, lyrics);
+    }
+    let lyrics = options[0].lyrics.clone();
+    (options, lyrics)
+}
+
+fn get_lyrics_record(track: &Track) -> Result<Option<serde_json::Value>, String> {
     let mut url = format!(
         "https://lrclib.net/api/get?track_name={}&artist_name={}",
         urlencoding(&track.title),
@@ -939,16 +1042,13 @@ fn fetch_lyrics(track: &Track) -> Lyrics {
         .timeout(Duration::from_secs(8))
         .call()
     {
-        Ok(response) => lyrics_from_value(&response.into_json().unwrap_or(serde_json::Value::Null)),
-        Err(ureq::Error::Status(404, _)) => search_lyrics(track),
-        Err(_) => Lyrics {
-            error: Some("Lyrics service could not be reached.".into()),
-            ..Lyrics::default()
-        },
+        Ok(response) => Ok(Some(response.into_json().unwrap_or(serde_json::Value::Null))),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(_) => Err("Lyrics service could not be reached.".into()),
     }
 }
 
-fn search_lyrics(track: &Track) -> Lyrics {
+fn search_lyric_records(track: &Track) -> Vec<serde_json::Value> {
     let url = format!(
         "https://lrclib.net/api/search?track_name={}&artist_name={}",
         urlencoding(&track.title),
@@ -959,20 +1059,82 @@ fn search_lyrics(track: &Track) -> Lyrics {
         .timeout(Duration::from_secs(8))
         .call()
     else {
-        return Lyrics::default();
+        return Vec::new();
     };
-    let records: Vec<serde_json::Value> = response.into_json().unwrap_or_default();
+    response.into_json().unwrap_or_default()
+}
+
+fn push_lyric_option(options: &mut Vec<LyricOption>, record: &serde_json::Value) {
+    let lyrics = lyrics_from_value(record);
+    let has_lyrics = !lyrics.lines.is_empty() || !lyrics.plain.is_empty() || lyrics.instrumental;
+    if !has_lyrics {
+        return;
+    }
+    let id = record.get("id").and_then(|value| value.as_i64()).unwrap_or(-(options.len() as i64) - 1);
+    if options.iter().any(|option| option.id == id) {
+        return;
+    }
+    options.push(LyricOption {
+        id,
+        duration: record.get("duration").and_then(|value| value.as_f64()).unwrap_or(0.0).round() as u64,
+        label: lyric_option_label(record, &lyrics, options.len() + 1),
+        lyrics,
+    });
+}
+
+fn rank_lyric_options(options: &mut [LyricOption], track: &Track) {
     let duration = track.duration_ms / 1000;
-    let matched = records.iter().find(|record| {
-        let has_lyrics = record.get("syncedLyrics").and_then(|v| v.as_str()).unwrap_or("").len() > 0
-            || record.get("plainLyrics").and_then(|v| v.as_str()).unwrap_or("").len() > 0;
-        if duration == 0 {
-            return has_lyrics;
+    options.sort_by_key(|option| {
+        let duration_rank = if duration == 0 || option.duration.abs_diff(duration) <= 2 {
+            0
+        } else {
+            1
+        };
+        let synced = if option.lyrics.lines.is_empty() { 1 } else { 0 };
+        (duration_rank, synced, option.id)
+    });
+    relabel_lyric_options(options);
+}
+
+fn relabel_lyric_options(options: &mut [LyricOption]) {
+    for (index, option) in options.iter_mut().enumerate() {
+        if let Some((_, rest)) = option.label.split_once(". ") {
+            option.label = format!("{}. {}", index + 1, rest);
         }
-        let record_duration = record.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
-        has_lyrics && record_duration.abs_diff(duration) <= 2
-    }).or_else(|| records.first());
-    matched.map(lyrics_from_value).unwrap_or_default()
+    }
+}
+
+fn lyric_option_label(record: &serde_json::Value, lyrics: &Lyrics, index: usize) -> String {
+    let preview = lyrics
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .find(|text| !text.is_empty())
+        .or_else(|| lyrics.plain.lines().find(|line| !line.is_empty()))
+        .unwrap_or(if lyrics.instrumental { "Instrumental" } else { "Lyrics" });
+    let preview: String = preview.chars().take(28).collect();
+    let language = lyrics_language(record).unwrap_or_else(|| "lyrics".into());
+    let duration = record.get("duration").and_then(|value| value.as_f64()).unwrap_or(0.0).round() as u64;
+    if duration > 0 {
+        format!("{index}. {language} · {duration}s · {preview}")
+    } else {
+        format!("{index}. {language} · {preview}")
+    }
+}
+
+fn lyrics_language(record: &serde_json::Value) -> Option<String> {
+    let lyricsfile = record.get("lyricsfile").and_then(|value| value.as_str())?;
+    for line in lyricsfile.lines() {
+        let line = line.trim();
+        let Some(value) = line.strip_prefix("language:") else {
+            continue;
+        };
+        let language = value.trim().trim_matches('\'').trim_matches('"');
+        if !language.is_empty() {
+            return Some(language.to_string());
+        }
+    }
+    None
 }
 
 fn lyrics_from_value(value: &serde_json::Value) -> Lyrics {
