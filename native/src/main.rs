@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Color32, FontData, FontDefinitions, FontFamily, Layout, RichText, Sense, Vec2,
     ViewportCommand,
 };
-use lrc::{line_index_at, parse_lrc, LyricLine};
+use lrc::{line_index_at, line_progress, parse_lrc, LyricLine};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,8 @@ struct Config {
     line_count: u8,
     #[serde(default = "default_text_color")]
     text_color: [u8; 3],
+    #[serde(default)]
+    text_bold: bool,
     width: f32,
     height: f32,
     x: Option<f32>,
@@ -57,6 +59,7 @@ impl Default for Config {
             opacity: 0.78,
             line_count: 5,
             text_color: default_text_color(),
+            text_bold: false,
             width: 820.0,
             height: 460.0,
             x: None,
@@ -124,6 +127,10 @@ struct OverlayApp {
     data_dir: PathBuf,
     last_poll: Instant,
     started_at: Instant,
+    lyric_track: Option<String>,
+    lyric_index: usize,
+    lyric_from: usize,
+    lyric_transition: Instant,
 }
 
 fn main() {
@@ -176,6 +183,10 @@ fn main() {
                 data_dir: app_dir,
                 last_poll: Instant::now() - Duration::from_secs(2),
                 started_at: Instant::now(),
+                lyric_track: None,
+                lyric_index: 0,
+                lyric_from: 0,
+                lyric_transition: Instant::now(),
             }))
         }),
     );
@@ -187,7 +198,17 @@ impl eframe::App for OverlayApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(80));
+        let playing = self
+            .shared
+            .lock()
+            .ok()
+            .map(|state| state.playback.playing)
+            .unwrap_or(false);
+        if playing || self.lyric_transition.elapsed() < Duration::from_millis(360) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         self.poll_if_needed();
         self.persist_bounds(ctx);
 
@@ -360,6 +381,9 @@ impl OverlayApp {
                 write_config(&self.data_dir, &self.config);
             }
         });
+        if ui.checkbox(&mut self.config.text_bold, "Bold text").changed() {
+            write_config(&self.data_dir, &self.config);
+        }
         ui.add_space(8.0);
         ui.label("Drag the top bar to move the window. Drag the corner lines to resize.");
         if glass_button(ui, "Done").clicked() {
@@ -367,22 +391,22 @@ impl OverlayApp {
         }
     }
 
-    fn draw_lyrics(&self, ui: &mut egui::Ui, playback: &Playback, lyrics: &Lyrics) {
+    fn draw_lyrics(&mut self, ui: &mut egui::Ui, playback: &Playback, lyrics: &Lyrics) {
         if let Some(error) = playback.error.as_ref().or(lyrics.error.as_ref()) {
             ui.colored_label(Color32::from_rgb(143, 29, 22), error);
         }
         let Some(track) = playback.track.as_ref() else {
             ui.centered_and_justified(|ui| {
-                let size = fit_lyric_font(ui, &["Lyrics will appear here."], 1);
-                ui.label(RichText::new("Lyrics will appear here.").size(size).color(self.text_color()));
+                let size = fit_lyric_font(ui, &["Lyrics will appear here."], 1, self.config.text_bold);
+                ui.label(self.lyric_text("Lyrics will appear here.", size));
             });
             return;
         };
         let _ = track;
         if lyrics.instrumental {
             ui.centered_and_justified(|ui| {
-                let size = fit_lyric_font(ui, &["This track is instrumental."], 1);
-                ui.label(RichText::new("This track is instrumental.").size(size).color(self.text_color()));
+                let size = fit_lyric_font(ui, &["This track is instrumental."], 1, self.config.text_bold);
+                ui.label(self.lyric_text("This track is instrumental.", size));
             });
             return;
         }
@@ -390,7 +414,10 @@ impl OverlayApp {
         let line_count = self.config.line_count.max(1) as usize;
         if !lyrics.lines.is_empty() {
             let progress = current_progress(playback);
-            let index = line_index_at(&lyrics.lines, progress).max(0) as usize;
+            let raw_index = line_index_at(&lyrics.lines, progress);
+            let index = raw_index.max(0) as usize;
+            let track_id = playback.track.as_ref().map(|track| track.id.as_str()).unwrap_or("");
+            self.sync_lyric_motion(track_id, index);
             let before = (line_count.saturating_sub(1)) / 2;
             let mut start = index.saturating_sub(before);
             let end = (start + line_count).min(lyrics.lines.len());
@@ -399,48 +426,148 @@ impl OverlayApp {
                 .iter()
                 .map(|line| if line.text.is_empty() { "♪" } else { line.text.as_str() })
                 .collect();
-            let size = fit_lyric_font(ui, &visible, line_count);
-            center_lyric_block(ui, visible.len(), size);
-            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                ui.spacing_mut().item_spacing.y = (size * 0.28).max(4.0);
-                for (offset, text) in visible.iter().enumerate() {
-                    let absolute = start + offset;
-                    let active = absolute == index;
-                    let near = absolute.abs_diff(index) == 1;
-                    let base = Color32::from_rgb(self.config.text_color[0], self.config.text_color[1], self.config.text_color[2]);
-                    let color = if active {
-                        base
-                    } else if near {
-                        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 190)
-                    } else {
-                        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 120)
-                    };
-                    let line_size = if active { size } else { (size * 0.86).max(12.0) };
-                    ui.label(RichText::new(*text).size(line_size).color(color));
-                }
-            });
+            let size = fit_lyric_font(ui, &visible, line_count, self.config.text_bold);
+            let fill = if raw_index < 0 {
+                0.0
+            } else {
+                line_progress(
+                    &lyrics.lines,
+                    index,
+                    progress,
+                    playback.track.as_ref().map(|track| track.duration_ms).unwrap_or(0),
+                )
+            };
+            self.paint_synced_lyrics(ui, lyrics, start, end, index, size, fill);
             return;
         }
 
         if !lyrics.plain.is_empty() {
             let visible: Vec<&str> = lyrics.plain.lines().filter(|line| !line.is_empty()).take(line_count).collect();
-            let size = fit_lyric_font(ui, &visible, line_count);
+            let size = fit_lyric_font(ui, &visible, line_count, self.config.text_bold);
             center_lyric_block(ui, visible.len(), size);
             ui.spacing_mut().item_spacing.y = (size * 0.28).max(4.0);
             for line in visible {
-                ui.label(RichText::new(line).size(size).color(self.text_color()));
+                ui.label(self.lyric_text(line, size));
             }
             return;
         }
 
         ui.centered_and_justified(|ui| {
-            let size = fit_lyric_font(ui, &["No lyrics found for this track."], 1);
-            ui.label(RichText::new("No lyrics found for this track.").size(size).color(self.text_color()));
+            let size = fit_lyric_font(ui, &["No lyrics found for this track."], 1, self.config.text_bold);
+            ui.label(self.lyric_text("No lyrics found for this track.", size));
         });
     }
 
     fn text_color(&self) -> Color32 {
         Color32::from_rgb(self.config.text_color[0], self.config.text_color[1], self.config.text_color[2])
+    }
+
+    fn lyric_text(&self, text: &str, size: f32) -> RichText {
+        RichText::new(text)
+            .font(lyric_font(size, self.config.text_bold))
+            .color(self.text_color())
+    }
+
+    fn sync_lyric_motion(&mut self, track_id: &str, index: usize) {
+        if self.lyric_track.as_deref() != Some(track_id) {
+            self.lyric_track = Some(track_id.to_string());
+            self.lyric_index = index;
+            self.lyric_from = index;
+            self.lyric_transition = Instant::now() - Duration::from_millis(400);
+            return;
+        }
+        if index != self.lyric_index {
+            self.lyric_from = self.lyric_index;
+            self.lyric_index = index;
+            self.lyric_transition = Instant::now();
+        }
+    }
+
+    fn paint_synced_lyrics(
+        &self,
+        ui: &mut egui::Ui,
+        lyrics: &Lyrics,
+        start: usize,
+        end: usize,
+        index: usize,
+        size: f32,
+        fill: f32,
+    ) {
+        let elapsed = self.lyric_transition.elapsed().as_secs_f32();
+        let linear = (elapsed / 0.34).clamp(0.0, 1.0);
+        let motion = 1.0 - (1.0 - linear).powi(3);
+        let jump = self.lyric_index.abs_diff(self.lyric_from);
+        let sliding = jump == 1 && motion < 1.0;
+        let slide = if sliding {
+            (self.lyric_index as f32 - self.lyric_from as f32) * (1.0 - motion)
+        } else {
+            0.0
+        };
+        let fade = if jump > 1 && motion < 1.0 { motion } else { 1.0 };
+        let line_height = size * 1.28;
+        let visible = end.saturating_sub(start).max(1);
+        let block = visible as f32 * line_height;
+        let area = egui::Rect::from_min_size(ui.cursor().min, ui.available_size());
+        let origin = area.min + Vec2::new(0.0, ((area.height() - block) * 0.5).max(0.0));
+        let paint_start = if sliding { start.saturating_sub(1) } else { start };
+        let paint_end = if sliding { (end + 1).min(lyrics.lines.len()) } else { end };
+        let base = self.text_color();
+        let clip = area.intersect(ui.clip_rect());
+
+        for absolute in paint_start..paint_end {
+            let text = if lyrics.lines[absolute].text.is_empty() {
+                "♪"
+            } else {
+                lyrics.lines[absolute].text.as_str()
+            };
+            let slot = absolute as f32 - start as f32 + slide;
+            let y = origin.y + slot * line_height;
+            if y + line_height < area.top() || y > area.bottom() {
+                continue;
+            }
+            let active = absolute == index;
+            let near = absolute.abs_diff(index) == 1;
+            let mut alpha = if active { 255 } else if near { 190 } else { 120 };
+            if sliding {
+                let edge = if slot < 0.0 {
+                    (1.0 + slot).clamp(0.0, 1.0)
+                } else if slot > visible as f32 - 1.0 {
+                    (visible as f32 - slot).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                alpha = ((alpha as f32) * edge) as u8;
+                if alpha == 0 {
+                    continue;
+                }
+            }
+            let color = Color32::from_rgba_unmultiplied(
+                base.r(),
+                base.g(),
+                base.b(),
+                ((alpha as f32) * fade) as u8,
+            );
+            let line_size = if active { size } else { (size * 0.86).max(12.0) };
+            let pos = egui::pos2(origin.x, y);
+            let line_clip = clip.intersect(egui::Rect::from_min_max(
+                egui::pos2(clip.left(), y),
+                egui::pos2(clip.right(), y + line_height),
+            ));
+            if active {
+                paint_progress_line(ui, pos, text, line_size, color, fill, line_clip, self.config.text_bold);
+            } else {
+                let galley = ui.painter().layout_no_wrap(
+                    text.to_owned(),
+                    lyric_font(line_size, self.config.text_bold),
+                    color,
+                );
+                ui.painter()
+                    .with_clip_rect(line_clip)
+                    .galley_with_override_text_color(pos, galley, color);
+            }
+        }
+
+        ui.allocate_space(Vec2::new(ui.available_width(), ui.available_height()));
     }
 
     fn draw_resize_edges(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -917,6 +1044,15 @@ fn install_fonts(ctx: &egui::Context) {
             family.insert(0, "yahei".into());
         }
     }
+    if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\msyhbd.ttc") {
+        let mut data = FontData::from_owned(bytes);
+        data.index = 0;
+        fonts.font_data.insert("yahei-bold".into(), data.into());
+        fonts.families.insert(
+            FontFamily::Name("yahei-bold".into()),
+            vec!["yahei-bold".into(), "yahei".into()],
+        );
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -998,13 +1134,47 @@ fn glass_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     response
 }
 
-fn fit_lyric_font(ui: &egui::Ui, lines: &[&str], line_count: usize) -> f32 {
+fn lyric_font(size: f32, bold: bool) -> egui::FontId {
+    if bold {
+        egui::FontId::new(size, FontFamily::Name("yahei-bold".into()))
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
+
+fn paint_progress_line(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    fill: f32,
+    clip: egui::Rect,
+    bold: bool,
+) {
+    let font = lyric_font(size, bold);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let line_clip = clip.intersect(egui::Rect::from_min_size(pos, galley.size()));
+    let dim = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), ((color.a() as f32) * 0.38) as u8);
+    ui.painter()
+        .with_clip_rect(line_clip)
+        .galley_with_override_text_color(pos, galley.clone(), dim);
+    let width = galley.size().x * fill.clamp(0.0, 1.0);
+    if width > 0.5 {
+        let filled = egui::Rect::from_min_size(pos, Vec2::new(width, galley.size().y.max(1.0))).intersect(line_clip);
+        ui.painter()
+            .with_clip_rect(filled)
+            .galley_with_override_text_color(pos, galley, color);
+    }
+}
+
+fn fit_lyric_font(ui: &egui::Ui, lines: &[&str], line_count: usize, bold: bool) -> f32 {
     let avail = ui.available_size();
     let rows = line_count.max(1) as f32;
     let mut size = (avail.y / (rows * 1.42)).clamp(14.0, 96.0);
     let max_width = (avail.x - 4.0).max(48.0);
     for _ in 0..8 {
-        let font = egui::FontId::proportional(size);
+        let font = lyric_font(size, bold);
         let widest = lines
             .iter()
             .copied()

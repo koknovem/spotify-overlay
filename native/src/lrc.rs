@@ -36,6 +36,21 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
     lines
 }
 
+pub fn line_progress(lines: &[LyricLine], index: usize, progress_ms: u64, duration_ms: u64) -> f32 {
+    let Some(line) = lines.get(index) else {
+        return 0.0;
+    };
+    if progress_ms < line.time_ms {
+        return 0.0;
+    }
+    let end = lines
+        .get(index + 1)
+        .map(|next| next.time_ms)
+        .unwrap_or(duration_ms)
+        .max(line.time_ms + 1);
+    ((progress_ms - line.time_ms) as f32 / (end - line.time_ms) as f32).clamp(0.0, 1.0)
+}
+
 pub fn line_index_at(lines: &[LyricLine], progress_ms: u64) -> isize {
     let mut index = -1;
     for (i, line) in lines.iter().enumerate() {

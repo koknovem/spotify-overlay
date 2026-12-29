@@ -8,7 +8,7 @@ The Spotify login is stored in `%APPDATA%\spotify-overlay\.tokens.json`. After t
 
 ## Download
 
-Download [Spotify Overlay Setup 1.0.0.exe](https://github.com/koknovem/spotify-overlay/releases/download/v1.0.0/Spotify.Overlay.Setup.1.0.0.exe) from the [latest release](https://github.com/koknovem/spotify-overlay/releases/latest), then run it.
+Download [Spotify Overlay Setup 1.0.1.exe](https://github.com/koknovem/spotify-overlay/releases/download/v1.0.1/Spotify.Overlay.Setup.1.0.1.exe) from the [latest release](https://github.com/koknovem/spotify-overlay/releases/latest), then run it.
 
 ## Build
 
@@ -18,7 +18,7 @@ cargo build --release
 & "$env:LOCALAPPDATA\electron-builder\Cache\nsis\nsis-3.0.4.1\makensis.exe" installer.nsi
 ```
 
-The installer is written to `native/dist/Spotify Overlay Setup 1.0.0.exe`.
+The installer is written to `native/dist/Spotify Overlay Setup 1.0.1.exe`.
 
 If the app is already installed, the installer asks whether to update or remove it. Uninstall from the Start menu, Windows Settings, or `Uninstall.exe` in the install folder.
 
@@ -26,4 +26,4 @@ The shareable installer does not include a personal Spotify login. Each person c
 
 ## Use
 
-Drag the top bar to move the window. Drag the corner lines to resize it. Lyric text size follows the window size automatically. Settings can change background opacity from 0% to 100%, the number of lyric lines, and the text color. While Settings is open, the window uses 100% opacity so the controls stay easy to see. Done restores the saved background opacity.
+Drag the top bar to move the window. Drag the corner lines to resize it. Lyric text size follows the window size automatically. The current lyric fills as the song plays, and lines slide when the lyric changes. Settings can change background opacity from 0% to 100%, the number of lyric lines, the text color, and bold text. While Settings is open, the window uses 100% opacity so the controls stay easy to see. Done restores the saved background opacity.
