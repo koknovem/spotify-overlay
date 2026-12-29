@@ -3,7 +3,7 @@
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotifyOverlayNative"
 
 Name "${APPNAME}"
-OutFile "dist\Spotify Overlay Setup 1.0.2.exe"
+OutFile "dist\Spotify Overlay Setup 1.0.3.exe"
 InstallDir "$LOCALAPPDATA\Programs\spotify-overlay-native"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -37,7 +37,7 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${APPNAME}"
   WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "1.0.2"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "1.0.3"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "Spotify Overlay"
 SectionEnd
 
