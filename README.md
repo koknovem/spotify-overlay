@@ -8,7 +8,7 @@ The Spotify login is stored in `%APPDATA%\spotify-overlay\.tokens.json`. After t
 
 ## Download
 
-Download `Spotify Overlay Setup 1.0.0.exe` from the latest GitHub release, then run it.
+Download [Spotify Overlay Setup 1.0.0.exe](https://github.com/koknovem/spotify-overlay/releases/download/v1.0.0/Spotify.Overlay.Setup.1.0.0.exe) from the [latest release](https://github.com/koknovem/spotify-overlay/releases/latest), then run it.
 
 ## Build
 
