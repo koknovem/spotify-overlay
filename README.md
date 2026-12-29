@@ -1,0 +1,29 @@
+# Spotify Overlay
+
+Windows 11 desktop lyrics overlay. It follows Spotify playback and shows synced lyrics from LRCLIB.
+
+The app is a native Rust overlay. It does not bundle Chromium.
+
+The Spotify login is stored in `%APPDATA%\spotify-overlay\.tokens.json`. After the first connect, later launches reuse that session.
+
+## Download
+
+Download `Spotify Overlay Setup 1.0.0.exe` from the latest GitHub release, then run it.
+
+## Build
+
+```powershell
+cd native
+cargo build --release
+& "$env:LOCALAPPDATA\electron-builder\Cache\nsis\nsis-3.0.4.1\makensis.exe" installer.nsi
+```
+
+The installer is written to `native/dist/Spotify Overlay Setup 1.0.0.exe`.
+
+If the app is already installed, the installer asks whether to update or remove it. Uninstall from the Start menu, Windows Settings, or `Uninstall.exe` in the install folder.
+
+The shareable installer does not include a personal Spotify login. Each person connects their own account. Add `http://127.0.0.1:8787/redirect` to the Spotify app redirect URLs before sending it out. If the Spotify app is still in development mode, add each recipient as an allowed user.
+
+## Use
+
+Drag the top bar to move the window. Drag the corner lines to resize it. Lyric text size follows the window size automatically. Settings can change background opacity from 0% to 100%, the number of lyric lines, and the text color. While Settings is open, the window uses 100% opacity so the controls stay easy to see. Done restores the saved background opacity.

@@ -1,0 +1,8 @@
+.env
+.env.share
+.tokens.json
+native/target/
+native/dist/
+dist/
+dist-*/
+node_modules/
